@@ -109,7 +109,7 @@ RESTRICTED and the page holds no secret.** Every request — reads included — 
 with `{user, token}`; `authUser()` checks the pair against the `USER_TOKENS` Script Property and
 **overwrites `data.user` with the authenticated id**, so reads return only the caller's rows and
 edit/delete refuse a row they do not own. The token arrives once as `?t=` in each person's link,
-lives in `localStorage('alfred_token')`, and is **stripped from the address bar on load**. GViz,
+lives in `localStorage('alfred_token:<user>')`, and is **stripped from the address bar on load**. GViz,
 `SHEET_ID` and `SECRET_KEY` are gone from `index.html`. ⚠️ **Needs a REDEPLOY plus three owner
 steps** (§4) — until then the new page cannot read anything.*
 
@@ -178,7 +178,7 @@ In-repo `apps-script/Code.gs` is the source of truth.
 
 - **Web App URL:** `https://script.google.com/macros/s/AKfycbzxRLfHCAbCspXIWSRt1xVAbLnNPlhiHHaWpTHGB23N1wkoMU74nHifMT9prU3rM4m6/exec`
 - **Deployment:** Execute as Me, Access Anyone.
-- **Auth (2026-10-31):** every POST carries `{user, token}`; `authUser()` checks it against the `USER_TOKENS` Script Property (JSON `{"<user>":"<token>"}`) and replaces `data.user` with the authenticated id. No action runs without it. **There is no shared key** — `8891` is retired. ⚠️ Edit/delete (ledger and recurring) refuse a row whose owner column is not the caller (`ownsRow()`), answering `row not found` so nothing leaks. **Tokens are minted by running `issueUserLinks()` by hand** in the editor: it gives every `ALLOWED_USERS` id a token if missing and logs one link per user. Revoke by deleting an entry from `USER_TOKENS`.
+- **Auth (2026-10-31):** every POST carries `{user, token}`; `authUser()` checks it against the `USER_TOKENS` Script Property (JSON `{"<user>":"<token>"}`) and replaces `data.user` with the authenticated id. No action runs without it. **There is no shared key** — `8891` is retired. ⚠️ Edit/delete (ledger and recurring) refuse a row whose owner column is not the caller (`ownsRow()`), answering `row not found` so nothing leaks. **Tokens are minted by running `issueUserLinks()` by hand** in the editor: it gives every `ALLOWED_USERS` id a token if missing and logs one link per user. Revoke by deleting an entry from `USER_TOKENS`. The token compare is constant-time (`sameString()`).
 - `read` — `{sheet:'ledger'|'recurring'}` → `{rows:[[…]]}`, the caller's rows only, arrays in column order, dates ISO. **The only way the page sees the Sheet.**
 - **All requests POST as `text/plain`** to stay CORS-simple (no preflight).
 - ⚠️ **To update: Deploy → Manage deployments → Edit → new version. NEVER create a new deployment** (different URL). Don't redeploy unless code changed.
@@ -217,7 +217,7 @@ are dead after Phase F.)
 ### 3.1 User filtering (strict, deliberate)
 
 - `activeUser` from `?user=`, falling back to `localStorage('alfred_user')` (written whenever the param is present) — `start_url` can't carry per-user state.
-- `activeToken` from `?t=`, stored as `localStorage('alfred_token')` and **removed from the URL by `history.replaceState`** at once. ⚠️ A link naming a **different** user with no `t=` must not inherit the stored token — compare against the stored user **read before** it is overwritten (`_storedUser`). `authBody()` adds both to every POST.
+- `activeToken` from `?t=`, stored **per user** as `localStorage('alfred_token:<user>')` (`tokenKey()`) and **removed from the URL by `history.replaceState`** at once. The old single `alfred_token` key is moved to `_storedUser` once. ⚠️ **Keyed per user so a link can never pair one id with another's token, and never erases one.** ⚠️ `alfred_user` is only overwritten when the link's user has a token (or nobody is stored yet) — a tokenless link for someone else shows `Link out of date` once and leaves the plain-launch user alone. `authBody()` adds both to every POST.
 - **The `?user=` filter is not the lock — the token is.** A user without a working token (none, or `unauthorized` → `linkRejected`) sees a third empty state, **`Link out of date`**.
 - **Strict filter:** a row renders only if `activeUser` is non-empty AND matches exactly. No `?user=` → zero rows (intentional privacy). Always test with `?user=YOUR_CHAT_ID`.
 - **No household / "view all" toggle — never add one.**
@@ -520,8 +520,8 @@ returned yet, honors optimistic deletes it still echoes, and de-dups **UID first
 content-signature second**. Failures roll back and surface a neutral **toast** (`#toast`,
 inverse-surface — not red). Client sends `clientUID()` with every add. Optimistic rows carry the
 same ISO `yyyy-MM-dd` date the `read` action returns, so optimistic and reconciled rows format identically.
-`readSheet()` retries a transport miss once, like parse (§3.8); an `unauthorized` write sets `linkRejected`, and
-`showToast()` then says the link is out of date instead of blaming the connection.
+`readSheet()` retries a transport miss once, like parse (§3.8); a write refused as `unauthorized` goes through
+`writeFailToast()` (and `recurErrorText()`), which say the link is out of date instead of blaming the connection. Only failure paths are reworded — `showToast()` itself never rewrites a message.
 
 ### 3.11 PWA shell (push retired — Phase F)
 
@@ -824,6 +824,7 @@ it shipped.
 - ⚠️ **REDEPLOY REQUIRED (2026-08-31, model upgrade).** `OPENAI_MODEL` is now `gpt-5.6-luna` with the request-shape changes in §2. **Until the owner redeploys, the live script is still calling `gpt-4o-mini` and nothing changes** — the two halves are inseparable, so a redeploy carrying the new model without the new parameters would 400 every `parse` (capture dies, falling back to manual entry) and every `insights` (silent, deterministic text ships). Verify after redeploying by capturing one text expense and one receipt photo.
 - ⚠️ **REDEPLOY REQUIRED (2026-08-31).** `INSIGHTS_PROMPT` was widened to 3–4 sentences / ~60 words with a "keep every observation" rule, so the LLM phrasing layer stops compressing four chart observations back into two. **This ends the front-end-only run that held from 2026-08-08.** Until the owner redeploys, the deterministic narrative (which is already correct and covers all four charts) is what ships — the live one will read short. **Deploy → Manage deployments → Edit → new version. NEVER a new deployment** — that issues a different URL and `APPS_SCRIPT_URL` would silently fall through to the deterministic path forever.
 
+- ⚠️ **REDEPLOY REQUIRED (2026-12-12, constant-time token check).** `authUser()` now compares tokens with `sameString()` (§2). Until the owner redeploys, the live script still uses `===` — nothing breaks either way, it is hardening only. Same **Edit → new version** path; verify by opening the app once.
 - ⚠️ **REDEPLOY REQUIRED (2026-09-22, receipt totals).** `RECEIPT_PROMPT` is new and is appended in `handleParse`'s image branch (§2). **Until the owner redeploys, receipt photos still come back split by line item** — the client's `Combine into one entry` (§3.8) is the workaround in the meantime, and stays useful afterwards. Safe to ship alongside the two redeploys above; it is a prompt string, not a request-shape change. Verify after redeploying by photographing one multi-item receipt: it should confirm as a single entry at the grand total.
 
 **Pending work:** the candidate features and open questions in §6.
