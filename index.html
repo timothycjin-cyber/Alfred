@@ -2285,6 +2285,11 @@ if (activeToken) {
   try { history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash); } catch (e) {}
 } else if (!urlParams.get('user') || urlParams.get('user') === _storedUser) {
   activeToken = localStorage.getItem('alfred_token') || '';
+} else {
+  // A different user's link with no token: alfred_user now names them, so the
+  // stored token (someone else's) must go too, or the next plain launch pairs
+  // the two and the script refuses it.
+  try { localStorage.removeItem('alfred_token'); } catch (e) {}
 }
 // Set when the script refuses the pair — an old or revoked link.
 let linkRejected = false;
@@ -4114,13 +4119,21 @@ function animateCounters() {
 // first-run card can say the link is out of date instead of "could not load".
 async function readSheet(sheet) {
   if (!activeUser || !activeToken) return [];
-  const res = await fetch(APPS_SCRIPT_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(authBody({ action: 'read', sheet }))
-  });
-  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-  const j = JSON.parse(await res.text());
+  // ⚠️ A non-ok status or a non-JSON body is a TRANSPORT miss (the 302 echo
+  // landed on doGet's health line, CLAUDE.md §3.8) and retries once. A read is
+  // safe to repeat; a real {error:…} answer is not retried.
+  let j = null;
+  for (let attempt = 1; attempt <= 2 && !j; attempt++) {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(authBody({ action: 'read', sheet }))
+    });
+    let parsed = null;
+    if (res.ok) { try { parsed = JSON.parse(await res.text()); } catch (e) {} }
+    if (parsed && typeof parsed === 'object') j = parsed;
+    else if (attempt === 2) throw new Error(res.ok ? 'transport: non-JSON reply' : `HTTP error! status: ${res.status}`);
+  }
   if (j.error === 'unauthorized') { linkRejected = true; return []; }
   if (j.error) throw new Error(j.error);
   linkRejected = false;
@@ -4264,6 +4277,9 @@ async function postWrite(body) {
     body: JSON.stringify(authBody(body))
   });
   const result = await res.json().catch(() => ({ success: true }));
+  // A refused token means the link is out of date, not a connection problem —
+  // flag it so showToast() says so instead of blaming the wifi.
+  if (result.error === 'unauthorized') linkRejected = true;
   if (result.error) throw new Error(result.error);
   return result;
 }
@@ -4274,7 +4290,7 @@ function scheduleReconcile() {
 }
 
 // Folds server truth back into allRows while preserving optimistic rows the
-// server hasn't reflected yet (GViz cache lag), and honoring optimistic deletes.
+// the server read hasn't returned yet, and honoring optimistic deletes.
 async function reconcileFromServer() {
   if (!pendingWrites.size && !pendingDeletes.size) return;
   let serverRows;
@@ -4424,6 +4440,7 @@ async function postRecurring(body) {
 // ── Toast ────────────────────────────────────────────────────────────────────
 let _toastTimer = null;
 function showToast(msg) {
+  if (linkRejected) msg = 'Your link is out of date. Open the newest personal link you were sent.';
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.add('show');

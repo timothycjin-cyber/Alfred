@@ -140,7 +140,7 @@ remain valid data. `apps-script/Code.gs` is the **single** extraction/validation
 
 ## 1. Shared Data Layer — Google Sheet
 
-- **Sheet:** Project_Alfred · **Tab:** Sheet1 · **ID:** `19_C3gFlY7hDjGm87k3Uke63_Tgg6TQPl6xLiGZvuEis`
+- **Sheet:** Project_Alfred · **Tab:** Sheet1 · **ID:** deliberately not written here (the repo is public; open the Sheet from the owner's Drive). Old commits still hold it — safe only while General access stays Restricted.
 
 | Idx | Column | Notes |
 |---|---|---|
@@ -184,7 +184,7 @@ In-repo `apps-script/Code.gs` is the source of truth.
 - ⚠️ **To update: Deploy → Manage deployments → Edit → new version. NEVER create a new deployment** (different URL). Don't redeploy unless code changed.
 
 **Actions (`doPost`):**
-- `add`/`edit`/`delete` — row writes; both write User col H. `handleAdd` honors a client `uid`, and **refuses a `uid` it already holds** (`{success:true, uid, duplicate:true}`, no append) — the sheet arbitrates recurring idempotency, since the client can't see a row the GViz cache hasn't surfaced. Helpers: `findRowByUID()`, `generateUID()`, `backfillUIDs()`.
+- `add`/`edit`/`delete` — row writes; both write User col H. `handleAdd` honors a client `uid`, and **refuses a `uid` it already holds** (`{success:true, uid, duplicate:true}`, no append) — the sheet arbitrates recurring idempotency, since another device may have written the same derived UID after this client's last `read`. Helpers: `findRowByUID()`, `generateUID()`, `backfillUIDs()`.
 - `recurring` — series definitions only. Three ops via `data.op` (`add`/`edit`/`delete`). Helpers: `getRecurringSheet()`, `findRecurringRowById()`. Occurrences are written by the *client* via the ordinary `add`, so there is exactly one row-writing path.
 - `parse` — `{user, text | image_b64[, mime][, caption]}` → `{transactions:[…], dropped, note?}`. `EXTRACT_PROMPT` (array-return schema) + `validate_transactions()`. **Extract only — never writes.** Guarded by `ALLOWED_USERS` + input size caps.
   ⚠️ **`RECEIPT_PROMPT` is appended in the IMAGE branch only.** A receipt is one purchase; the base prompt's multi-transaction rule reads its line items as a list of transactions. The rider pins **one element at the grand total** (after tax, service charge, rounding, discount), merchant as description, one category for the whole receipt. Several elements are correct only for **several separate receipts**, or when the **caption** asks for a split. **Never fold it into `EXTRACT_PROMPT`** — the text path's multi-entry behaviour (`lunch RM15, grab RM9`) depends on the rule the rider overrides.
@@ -515,11 +515,13 @@ All overlays are `role="dialog" aria-modal="true" aria-labelledby=…`, and open
 
 Add/edit/delete/review-save mutate `allRows` locally and re-render instantly (no loader), then
 POST in the background and fold in server truth via a **debounced reconcile**
-(`reconcileFromServer`, 1.5s after the POST). Reconcile keeps optimistic rows the GViz cache
-hasn't surfaced, honors optimistic deletes the cache still echoes, and de-dups **UID first,
+(`reconcileFromServer`, 1.5s after the POST). Reconcile keeps optimistic rows the `read` has not
+returned yet, honors optimistic deletes it still echoes, and de-dups **UID first,
 content-signature second**. Failures roll back and surface a neutral **toast** (`#toast`,
-inverse-surface — not red). Client sends `clientUID()` with every add. Date construction matches
-the GViz month-correction so optimistic and reconciled rows format identically.
+inverse-surface — not red). Client sends `clientUID()` with every add. Optimistic rows carry the
+same ISO `yyyy-MM-dd` date the `read` action returns, so optimistic and reconciled rows format identically.
+`readSheet()` retries a transport miss once, like parse (§3.8); an `unauthorized` write sets `linkRejected`, and
+`showToast()` then says the link is out of date instead of blaming the connection.
 
 ### 3.11 PWA shell (push retired — Phase F)
 
@@ -616,7 +618,7 @@ A series is a **definition** in the `Recurring` tab (§1); its **occurrences** a
 
 - **Materialization** (`materializeRecurring()`) runs from `init()` **after first paint, in `requestIdleCallback` (3s timeout, `setTimeout` fallback), never awaited** — ⚠️ the idle scheduling is load-bearing: it fetches a second sheet and can post up to `RECURRING_MAX_PER_RUN` rows sequentially, so a slow or absent `Recurring` tab can't delay load. It enumerates each active series for `activeUser` from `StartDate` to **today**, skips UIDs already in `allRows`, pushes optimistic rows, POSTs sequentially, rolls failures back per row. Toast: `Added N recurring entries`.
 - **Never future-dated.** `avgDaily`, `forecast`, the pace bar and the patterns chip all divide by *elapsed* days — a pre-written future row corrupts all of them silently. "What's coming" is the **unwritten** `Next …` line (`nextOccurrence()`, analytic so it stays O(1)).
-- **Idempotency via derived UIDs:** `recurringUID(seriesId, iso)` → `rc-<seriesId>-<YYYYMMDD>`, identical on every device. Client skips UIDs in `allRows`; `handleAdd` refuses duplicates server-side (§2) for the window where the GViz cache lags.
+- **Idempotency via derived UIDs:** `recurringUID(seriesId, iso)` → `rc-<seriesId>-<YYYYMMDD>`, identical on every device. Client skips UIDs in `allRows`; `handleAdd` refuses duplicates server-side (§2) for writes from another device since this client's last `read`.
 - ⚠️ **The skip is keyed on the cadence PERIOD, not only on the UID** (2026-09-22). A derived UID carries the *date* an occurrence was written for, so moving a series' `StartDate` re-anchors every occurrence onto a different date — a different UID — and a date-keyed skip writes a **second row into a period that is already filled**. `occurrenceSlot(seriesId, cadence, iso)` keys it by month (monthly), Mon–Sun week (weekly) or day (daily); `materializeRecurring()` builds the filled set from `allRows` via `parseRecurringUID()` and skips a proposed date whose slot is taken. ⚠️ **`occurrenceSlot`'s weekly key does NOT clip to the month** — `weekSpanFor()` does, for the Logs ledger, and a week straddling a boundary is still one week to a weekly series. Rows already written under the old anchor **stay** (series edits are forward-only); the guard only stops a new one joining them.
 - **`recurrenceDates(series, todayIso)` is pure** so verification can drive it at any simulated today. Monthly **clamps to the month's last day** (31st → 30 Nov, 28/29 Feb — never skips). ⚠️ `RECURRENCE_MAX_ITER` is a runaway-loop bound, **not** the write cap: enumeration must reach today, or a daily series older than the cap would forever re-propose only its oldest occurrences. Writes cap at `RECURRING_MAX_PER_RUN` (60).
 - **Backfill bound:** the create form sets the start date's `min` to today, so a *new* series can't backfill a closed month. An existing series keeps its anchor (no `min`), which is what lets a catch-up run cover days the app wasn't opened.

@@ -1070,7 +1070,7 @@ test.describe('private ledger (2026-10-31)', () => {
   test('the page source carries no sheet id and no shared key', async ({ page }) => {
     await openApp(page);
     const html = await page.evaluate(async () => (await fetch('/index.html')).text());
-    expect(html).not.toContain('19_C3gFlY7hDjGm87k3Uke63_Tgg6TQPl6xLiGZvuEis');
+    expect(html).not.toContain('19_C3gFl');
     expect(html).not.toContain('docs.google.com/spreadsheets');
     expect(html).not.toMatch(/['"]8891['"]/);
   });
