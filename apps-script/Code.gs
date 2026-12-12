@@ -229,7 +229,15 @@ function authUser(data) {
   var token = String(data.token || '').trim();
   if (!user || !token) return null;
   var expected = getUserTokens()[user];
-  return (expected && expected === token) ? user : null;
+  return (expected && sameString(String(expected), token)) ? user : null;
+}
+
+// Constant-time string compare, so a token cannot be guessed prefix by prefix.
+function sameString(a, b) {
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 function newToken() {
@@ -317,7 +325,7 @@ function handleAdd(data) {
   // Idempotency guard (Phase G). Recurring occurrences carry a *derived* UID
   // (rc-<seriesId>-<YYYYMMDD>) that two devices compute identically, so the
   // sheet has to be the arbiter — the client's own "already in allRows?" check
-  // can't see a row the GViz cache hasn't surfaced yet. Normal adds are
+  // can't see a row another device wrote since its last read. Normal adds are
   // unaffected: a clientUID() collision isn't a real possibility.
   if (data.uid && findRowByUID(uid) !== -1) {
     return { success: true, uid: uid, duplicate: true };

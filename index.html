@@ -2266,25 +2266,38 @@ const DAYS_FULL = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","
 // back to it when the param is absent. Strict privacy filtering is unchanged:
 // no user from either source still renders zero rows.
 const urlParams = new URLSearchParams(window.location.search);
-// Read BEFORE the line below overwrites it: the token check further down needs
-// to know whether this link names the same person the stored token belongs to.
+// Read BEFORE anything below writes it: a tokenless link for someone else must
+// not displace the person this device already serves.
 const _storedUser = localStorage.getItem('alfred_user');
+// ⚠️ Tokens are stored PER USER (alfred_token:<user>), so opening one person's
+// link can never pair their id with another person's token, and never erases
+// anyone's token. The old single 'alfred_token' key is moved to the user it
+// belonged to, once.
+const tokenKey = (u) => 'alfred_token:' + u;
+try {
+  const legacy = localStorage.getItem('alfred_token');
+  if (legacy && _storedUser && !localStorage.getItem(tokenKey(_storedUser))) {
+    localStorage.setItem(tokenKey(_storedUser), legacy);
+  }
+  localStorage.removeItem('alfred_token');
+} catch (e) {}
 let activeUser = urlParams.get('user') || _storedUser || '';
-if (urlParams.get('user')) {
-  try { localStorage.setItem('alfred_user', urlParams.get('user')); } catch (e) {}
-}
 // The personal token rides in the link as ?t= once, then lives in this
 // device's storage. ⚠️ It is stripped from the address bar straight away, so a
-// screenshot or a shared tab never carries it. A link for a DIFFERENT user
-// without a token must not inherit the previous user's one.
-let activeToken = urlParams.get('t') || '';
-if (activeToken) {
-  try { localStorage.setItem('alfred_token', activeToken); } catch (e) {}
+// screenshot or a shared tab never carries it.
+const _linkToken = urlParams.get('t') || '';
+if (_linkToken) {
+  if (activeUser) { try { localStorage.setItem(tokenKey(activeUser), _linkToken); } catch (e) {} }
   urlParams.delete('t');
   const q = urlParams.toString();
   try { history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash); } catch (e) {}
-} else if (!urlParams.get('user') || urlParams.get('user') === _storedUser) {
-  activeToken = localStorage.getItem('alfred_token') || '';
+}
+let activeToken = _linkToken || (activeUser && localStorage.getItem(tokenKey(activeUser))) || '';
+// Remember this user for plain launches (start_url carries no ?user=) only when
+// they can be served, or nobody is remembered yet. A tokenless link for someone
+// else shows "Link out of date" this once and leaves the stored user alone.
+if (urlParams.get('user') && (activeToken || !_storedUser)) {
+  try { localStorage.setItem('alfred_user', urlParams.get('user')); } catch (e) {}
 }
 // Set when the script refuses the pair — an old or revoked link.
 let linkRejected = false;
@@ -4114,13 +4127,21 @@ function animateCounters() {
 // first-run card can say the link is out of date instead of "could not load".
 async function readSheet(sheet) {
   if (!activeUser || !activeToken) return [];
-  const res = await fetch(APPS_SCRIPT_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(authBody({ action: 'read', sheet }))
-  });
-  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-  const j = JSON.parse(await res.text());
+  // ⚠️ A non-ok status or a non-JSON body is a TRANSPORT miss (the 302 echo
+  // landed on doGet's health line, CLAUDE.md §3.8) and retries once. A read is
+  // safe to repeat; a real {error:…} answer is not retried.
+  let j = null;
+  for (let attempt = 1; attempt <= 2 && !j; attempt++) {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(authBody({ action: 'read', sheet }))
+    });
+    let parsed = null;
+    if (res.ok) { try { parsed = JSON.parse(await res.text()); } catch (e) {} }
+    if (parsed && typeof parsed === 'object') j = parsed;
+    else if (attempt === 2) throw new Error(res.ok ? 'transport: non-JSON reply' : `HTTP error! status: ${res.status}`);
+  }
   if (j.error === 'unauthorized') { linkRejected = true; return []; }
   if (j.error) throw new Error(j.error);
   linkRejected = false;
@@ -4274,7 +4295,7 @@ function scheduleReconcile() {
 }
 
 // Folds server truth back into allRows while preserving optimistic rows the
-// server hasn't reflected yet (GViz cache lag), and honoring optimistic deletes.
+// server read hasn't returned yet, and honoring optimistic deletes.
 async function reconcileFromServer() {
   if (!pendingWrites.size && !pendingDeletes.size) return;
   let serverRows;
@@ -4423,6 +4444,13 @@ async function postRecurring(body) {
 
 // ── Toast ────────────────────────────────────────────────────────────────────
 let _toastTimer = null;
+// A refused token means the link is out of date, not a connection problem. Only
+// the failing write paths pass through this, so a success toast is never
+// reworded.
+const LINK_STALE_TEXT = 'Your link is out of date. Open the newest personal link you were sent.';
+function writeFailToast(e, fallback) {
+  showToast(e && e.message === 'unauthorized' ? LINK_STALE_TEXT : fallback);
+}
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -4999,6 +5027,7 @@ function showRecurError(msg) {
 // on the backend.
 function recurErrorText(e, verb) {
   const msg = String((e && e.message) || '').trim();
+  if (msg === 'unauthorized') return LINK_STALE_TEXT;
   if (/unknown action/i.test(msg)) {
     return 'This needs the updated Apps Script. Redeploy it (Manage deployments → Edit → new version), then try again.';
   }
@@ -5288,7 +5317,7 @@ async function saveTxn() {
       removeRowByUID(rowUID);
     }
     applyLocalRender();
-    showToast('Could not save that entry — check your connection and try again.');
+    writeFailToast(e, 'Could not save that entry — check your connection and try again.');
   }
 }
 
@@ -5704,6 +5733,7 @@ async function saveReviewAll() {
   applyLocalRender();
 
   let failed = 0;
+  let lastErr = null;
   for (const { uid, t } of items) {
     try {
       await postWrite({ action: 'add', uid, date: t.date, amount: t.amount, category: t.category, description: t.description, type: t.type, user: activeUser, source });
@@ -5711,11 +5741,12 @@ async function saveReviewAll() {
       pendingWrites.delete(uid);
       removeRowByUID(uid);
       failed++;
+      lastErr = e;
     }
   }
   if (failed) {
     applyLocalRender();
-    showToast(`${failed} ${failed === 1 ? 'entry' : 'entries'} could not be saved — try again.`);
+    writeFailToast(lastErr, `${failed} ${failed === 1 ? 'entry' : 'entries'} could not be saved — try again.`);
   }
   scheduleReconcile();
 }
@@ -5740,7 +5771,7 @@ async function deleteTxn() {
     pendingDeletes.delete(uid);
     if (original) allRows.push(original);
     applyLocalRender();
-    showToast('Could not delete that entry — check your connection and try again.');
+    writeFailToast(e, 'Could not delete that entry — check your connection and try again.');
   }
 }
 

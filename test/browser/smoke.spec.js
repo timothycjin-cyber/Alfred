@@ -1070,7 +1070,7 @@ test.describe('private ledger (2026-10-31)', () => {
   test('the page source carries no sheet id and no shared key', async ({ page }) => {
     await openApp(page);
     const html = await page.evaluate(async () => (await fetch('/index.html')).text());
-    expect(html).not.toContain('19_C3gFlY7hDjGm87k3Uke63_Tgg6TQPl6xLiGZvuEis');
+    expect(html).not.toContain('19_C3gFl');
     expect(html).not.toContain('docs.google.com/spreadsheets');
     expect(html).not.toMatch(/['"]8891['"]/);
   });
@@ -1085,7 +1085,7 @@ test.describe('private ledger (2026-10-31)', () => {
     await openApp(page);
     expect(page.url()).not.toContain('t=');
     expect(page.url()).toContain(`user=${USER}`);
-    expect(await page.evaluate(() => localStorage.getItem('alfred_token'))).toBe(TOKEN);
+    expect(await page.evaluate((u) => localStorage.getItem('alfred_token:' + u), USER)).toBe(TOKEN);
     expect(posts.map((p) => p.sheet)).toEqual(['ledger', 'recurring']);
     for (const p of posts) expect(p).toMatchObject({ action: 'read', user: USER, token: TOKEN });
     expect(posts.some((p) => 'key' in p)).toBe(false);
@@ -1112,5 +1112,48 @@ test.describe('private ledger (2026-10-31)', () => {
     await page.waitForFunction(() => document.getElementById('main-loader').style.display === 'none');
     await expect(page.locator('#empty-state')).toContainText('Link out of date');
     expect(posts).toEqual([]); // nothing sent without a token of its own
+
+    // The tokenless link displaced nobody: the plain launch (start_url, no
+    // params) still serves the original user with their own token.
+    expect(await page.evaluate(() => localStorage.getItem('alfred_user'))).toBe(USER);
+    await page.goto('/index.html');
+    await page.waitForFunction(() => document.getElementById('main-loader').style.display === 'none');
+    const plain = posts.map((b) => JSON.parse(b || '{}'));
+    expect(plain.length).toBeGreaterThan(0);
+    for (const b of plain) expect(b).toMatchObject({ user: USER, token: TOKEN });
+    await expect(page.locator('#empty-state')).not.toContainText('Link out of date');
+  });
+
+  test('a transport miss on the ledger read retries once and loads', async ({ page }) => {
+    // The 302 echo can land on doGet's health line (CLAUDE.md §3.8). The first
+    // ledger read gets that string; the retry gets real rows.
+    await page.addInitScript(() => {
+      const real = window.fetch; let missed = false; window.__reads = 0;
+      window.fetch = async (url, init) => {
+        if (String(url).includes('script.google.com') && init && /"sheet":"ledger"/.test(init.body)) {
+          window.__reads++;
+          if (!missed) { missed = true; return new Response('Project Alfred Apps Script is running.', { status: 200 }); }
+        }
+        return real(url, init);
+      };
+    });
+    await openApp(page, { view: 'logs' });
+    await expect(page.locator('.load-error')).toHaveCount(0);
+    await expect(page.locator('.week-row').first()).toBeVisible();
+    expect(await page.evaluate(() => window.__reads)).toBe(2);
+  });
+
+  test('a refused write says the link is out of date; other toasts are untouched', async ({ page }) => {
+    await openApp(page, { view: 'logs' });
+    await page.route('**/script.google.com/**', (route) =>
+      route.fulfill({ contentType: 'application/json', body: '{"error":"unauthorized"}' }));
+    await page.evaluate(async () => {
+      try { await postWrite({ action: 'delete', uid: 'x' }); } catch (e) { writeFailToast(e, 'fallback'); }
+    });
+    await expect(page.locator('#toast')).toContainText('Your link is out of date');
+    // A later success message is shown as written, not reworded.
+    await page.evaluate(() => showToast('Added 2 recurring entries'));
+    await expect(page.locator('#toast')).toHaveText('Added 2 recurring entries');
+    expect(await page.evaluate(() => recurErrorText(new Error('unauthorized'), 'save'))).toContain('out of date');
   });
 });
