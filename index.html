@@ -633,6 +633,18 @@
   body.has-masthead .container { padding-top: 12px; }
   .view-section { display: none; }
   .view-section.active { display: block; }
+
+  /* TODAY IS ONE PAGE (CLAUDE.md §3.5). The 172px reserve on body is for lists
+     that scroll out from under the nav cluster; Today has no list, so there it
+     was only empty scroll. 156 = the FAB's top edge (24 + 56 + 12 + 56 = 148)
+     plus 8 of air. Re-derive with the rest of the cluster if that moves.
+     svh, not vh: in a browser tab 100vh is the height with the URL bar HIDDEN,
+     which scrolls by the bar's height however short the content is.
+     ⚠️ Never `overflow: hidden`. A phone too short for the cards (or one with
+     large system text) must still be able to reach the last one. */
+  body.on-today { min-height: 100svh; padding-bottom: calc(156px + env(safe-area-inset-bottom, 0px)); }
+  body.on-today .container { padding-bottom: 0; }
+  body.on-today #today-pace .card { margin-bottom: 0; }
   /* When there is no ledger to show (no personal link, or a link with no rows
      yet) the empty-state block stands in for the whole view. */
   .container.is-empty .view-section { display: none !important; }
@@ -1182,6 +1194,23 @@
   .income-bar-status.under {
     background: transparent; color: var(--on-surface-variant);
     border-top: 1px solid var(--outline-variant);
+  }
+
+  /* Today on a shorter phone: the same cards with less air, so they still fit
+     on one page. Only spacing changes; no type size and no figure does. The
+     masthead is left alone, because its height is shared by all three tabs. */
+  @media (max-height: 799px) {
+    body.on-today .hero-card { padding-top: 1rem; padding-bottom: 0.85rem; margin-bottom: 10px; }
+    body.on-today #today-tiles { gap: 10px; margin-bottom: 10px; }
+    body.on-today .tile-block { min-height: 0; padding-top: 0.7rem; padding-bottom: 0.7rem; gap: 4px; }
+    body.on-today .detail-panel { padding-top: 0.65rem; padding-bottom: 0.65rem; }
+    body.on-today #today-pace .card { padding-top: 0.85rem; padding-bottom: 0.85rem; }
+    body.on-today .income-bar-wrap { padding-top: 32px; }
+    body.on-today .income-bar-marker { top: 26px; }
+    body.on-today .income-bar-row { margin-bottom: 12px; }
+    body.on-today .income-bar-row:last-of-type { margin-bottom: 0; }
+    /* The bottom margin undoes the card's own bottom padding, as above. */
+    body.on-today .income-bar-status { margin-top: 14px; margin-bottom: -0.85rem; padding-top: 0.6rem; padding-bottom: 0.6rem; }
   }
 
   .custom-pill-legend { display: flex; gap: 12px; justify-content: center; margin-top: 10px; width: 100%; }
@@ -4596,6 +4625,8 @@ function switchView(view) {
   const toIdx = VIEW_ORDER.indexOf(view);
   const isTabChange = view !== currentView;
   currentView = view;
+  // Drops the list-scroll reserve: Today fits on one page (see body.on-today).
+  document.body.classList.toggle('on-today', view === 'today');
   document.querySelectorAll('.nav-btn').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.view-section').forEach(s => s.classList.remove('active'));
   document.getElementById(`tab-${view}`).classList.add('active');

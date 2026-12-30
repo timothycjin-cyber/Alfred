@@ -1080,6 +1080,47 @@ test.describe('cumulative spend line', () => {
   });
 });
 
+// Today has no list, so nothing on it is worth scrolling to (§3.5). `skewed`
+// is the taller fixture: its pace sentence wraps to two lines on a phone.
+test.describe('Today is one page', () => {
+  const measure = (page) => page.evaluate(() => {
+    const cards = document.querySelectorAll('#today-view .card');
+    return {
+      overflow: document.scrollingElement.scrollHeight - innerHeight,
+      gapToFab: document.querySelector('.bottom-bar').getBoundingClientRect().top
+        - cards[cards.length - 1].getBoundingClientRect().bottom,
+    };
+  });
+
+  for (const [width, height] of [[360, 720], [390, 799], [390, 800], [412, 850]]) {
+    test(`no scroll at ${width}x${height}, and the + button covers nothing`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await openApp(page, { view: 'today', fixture: 'skewed' });
+      const got = await measure(page);
+      expect(got.overflow).toBe(0);
+      expect(got.gapToFab).toBeGreaterThanOrEqual(8);
+    });
+  }
+
+  test('a phone too short for the cards can still scroll to the last one', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 600 });
+    await openApp(page, { view: 'today', fixture: 'skewed' });
+    expect((await measure(page)).overflow).toBeGreaterThan(0);
+    await page.evaluate(() => scrollTo(0, document.scrollingElement.scrollHeight));
+    expect((await measure(page)).gapToFab).toBeGreaterThanOrEqual(8);
+  });
+
+  test('the other tabs keep the full reserve under their last row', async ({ page }) => {
+    await openApp(page, { view: 'today' });
+    const pad = () => page.evaluate(() => getComputedStyle(document.body).paddingBottom);
+    expect(await pad()).toBe('156px');
+    await page.click('#tab-trends');
+    expect(await pad()).toBe('172px');
+    await page.click('#tab-today');
+    expect(await pad()).toBe('156px');
+  });
+});
+
 test.describe('private ledger (2026-10-31)', () => {
   // The Sheet is RESTRICTED; the page holds no secret and reads only through
   // Apps Script with the user's own token. These are the floor under that.
