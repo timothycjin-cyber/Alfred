@@ -541,6 +541,12 @@ There is therefore **no full-bleed framing to be had** — the art is scaled onc
 mask and both purposes are declared on the one file. Separate `icon-maskable-*.png` files are
 **deleted**; do not reintroduce them for this drawing. The scale and how to re-derive it are in
 §3.15. `background_color` is the paper `#FFFCF8`.
+⚠️ **The manifest has NO `theme_color`, on purpose (2026-12-30).** An installed Chrome app paints
+Android's **bottom system bar** in it — one fixed value for both themes, and the page's
+`theme-color` metas do not reach that bar. Sienna there was a sienna strip under every tab. With
+none set, Chrome falls back to its own light/dark bar. The two metas in `index.html` still colour
+the status bar and must equal `--surface`. Asserted. An existing install picks a manifest change
+up late (Chrome re-mints it in the background); reinstalling is the quick way.
 **`sw.js` — one service worker, and it caches NOTHING** (added 2026-09-06). It exists for one
 reason: **an Android install that is not a real PWA install becomes a bookmark shortcut, and a
 shortcut is drawn with the installing browser's badge over the icon's corner.** A registered
@@ -582,7 +588,7 @@ test/run.sh                the same suite in four timezones
 
 test/browser/helpers/app.js   openApp() — mocks the sheet, stubs Chart.js, pins the clock
 test/browser/fixtures/        GViz mock (deliberate month gap) + Chart.js stub
-test/browser/smoke.spec.js    79 checks, 2 projects (390 light-reduced / 900 dark-motion)
+test/browser/smoke.spec.js    80 checks, 2 projects (390 light-reduced / 900 dark-motion)
 ```
 
 **`test/` (pure logic):**
@@ -1344,6 +1350,7 @@ validation suite.
 - Reusing `FRAME`'s numbers after changing the drawing without re-measuring `getBBox()` (§3.15)
 - Running the send-arrow spinner and the capture receipt at the same time, or giving the receipt a paper fill (§3.8, §3.15)
 - Reintroducing separate `icon-maskable-*.png` files, or giving the `any` icon a full-bleed framing — a launcher masks whatever it picks, so both purposes ride one circle-safe file (§3.11)
+- Putting `theme_color` back in `manifest.json`, in any colour — it paints the phone's bottom bar the same in both themes (§3.11)
 - Deriving an icon scale from `getBBox()` — measure the furthest ink pixel (§3.15)
 - Adding a cache to `sw.js` without a version string and an activate-time cleanup, or growing it
   into an offline shell (§3.11)

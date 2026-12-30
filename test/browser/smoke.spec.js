@@ -1032,6 +1032,23 @@ test.describe('PWA install shell', () => {
     const maskable = m.icons.filter((i) => i.purpose.includes('maskable'));
     expect(maskable.map((i) => i.sizes).sort()).toEqual(['192x192', '512x512']);
   });
+
+  // An installed Chrome app paints Android's bottom system bar in the
+  // manifest's theme_color: one fixed value, both themes, and the page's own
+  // theme-color metas do not reach it. Sienna there was a sienna strip under
+  // every tab. Absent, the bar follows the phone's light/dark mode (§3.11).
+  test('the manifest sets no theme_color; the page sets one per theme', async ({ page }) => {
+    const m = await (await page.request.get('/manifest.json')).json();
+    expect(m).not.toHaveProperty('theme_color');
+    await openApp(page);
+    const got = await page.evaluate(() => {
+      const meta = [...document.querySelectorAll('meta[name="theme-color"]')]
+        .find((el) => matchMedia(el.media).matches);
+      const surface = getComputedStyle(document.documentElement).getPropertyValue('--surface');
+      return { meta: meta && meta.content, surface: surface.trim() };
+    });
+    expect(got.meta).toBe(got.surface);
+  });
 });
 
 // The cumulative line's colours are baked into the canvas at render time, while
