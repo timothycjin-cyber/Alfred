@@ -280,6 +280,16 @@ For code comments that reference roadmap phases: **v2** = the restructure roadma
 roadmap (Phases A–F). All shipped phases below are DONE & verified; what each built is
 woven into §3.
 
+- **2026-12-30 — Launch paints the saved ledger first (§3.16).** Owner report: slow to open. The
+  loader waited for the whole Apps Script round trip; a live probe of the script measured
+  0.6–1.1s for a do-nothing GET, before any sheet read or the 302 hop. Making the script faster
+  could not fix that, so the wait moved behind a copy saved on the device. Chart.js (used only by
+  Trends since the hero chart went) and Google's font CSS also blocked first paint; one is now
+  loaded late, the other inlined. `defer` was still wrong for the core tag, so Chart.js is injected
+  instead. **Not done:** caching the page itself in `sw.js`, which would trade a one-launch-stale
+  app after each deploy for a faster open — §3.11's rule stands until the owner decides. Nine
+  browser checks; eight broken builds each failed the check written for them.
+
 - **2026-10-31 — Today hero chart deleted (§3.5, §6 item 1).** Owner felt the six-month net bars
   did little. They had no labels, no axis and little range, and the running month needed a
   "N days in" note just to be read fairly. Two options were on file: a within-month burn-down or

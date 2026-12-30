@@ -12,7 +12,7 @@
 'use strict';
 
 const { test, expect } = require('@playwright/test');
-const { openApp, USER, TOKEN } = require('./helpers/app');
+const { openApp, USER, TOKEN, fulfillScript } = require('./helpers/app');
 
 test.describe('boot', () => {
   for (const view of ['today', 'logs', 'trends']) {
@@ -1155,5 +1155,135 @@ test.describe('private ledger (2026-10-31)', () => {
     await page.evaluate(() => showToast('Added 2 recurring entries'));
     await expect(page.locator('#toast')).toHaveText('Added 2 recurring entries');
     expect(await page.evaluate(() => recurErrorText(new Error('unauthorized'), 'save'))).toContain('out of date');
+  });
+});
+
+// Launch paints the saved ledger first and refreshes behind it (CLAUDE.md
+// §3.16). The sheet takes seconds to answer; the screen must not wait for it.
+test.describe('fast launch', () => {
+  const READ = '**/script.google.com/**';
+  const saved = (page) => page.evaluate((u) => localStorage.getItem('alfred_ledger:' + u), USER);
+  const hero = (page) => page.locator('#hero-amount').textContent();
+  const answer = (route, change) => {
+    // The fixture's rows, optionally changed, through the shared mock.
+    return fulfillScript({ request: () => route.request(), fulfill: (r) => {
+      const body = JSON.parse(r.body);
+      if (change && body.rows && body.rows.length) change(body.rows);
+      return route.fulfill({ ...r, body: JSON.stringify(body) });
+    } });
+  };
+
+  test('a second launch shows the real figures while the sheet is still silent', async ({ page }) => {
+    await openApp(page);
+    await page.waitForTimeout(1300); // let the first launch finish counting up
+    const first = await hero(page);
+    await page.route(READ, () => { /* never answered */ });
+    await page.goto('/index.html');
+    await expect(page.locator('#hero-amount')).toBeVisible({ timeout: 2000 });
+    await expect(page.locator('#main-loader')).toBeHidden();
+    expect(await hero(page)).toBe(first); // printed whole, not counting from zero
+  });
+
+  test('a changed sheet replaces the saved figures, and is saved in turn', async ({ page }) => {
+    await openApp(page);
+    const before = +(await page.locator('#today-tiles .expense-block .tile-val').getAttribute('data-val'));
+    await page.route(READ, (route) => answer(route, (rows) => {
+      rows.push(['2026-08-18', 777, 'Other', 'From another phone', 'web', 'Expense', 'other-phone-1', USER]);
+    }));
+    await page.goto('/index.html');
+    await expect.poll(() => page.evaluate(() => allRows.some((r) => r.UID === 'other-phone-1'))).toBe(true);
+    const total = page.locator('#today-tiles .expense-block .tile-val');
+    await expect.poll(async () => +(await total.textContent()).replace(/[^0-9.]/g, '')).toBeCloseTo(before + 777, 2);
+    expect(await saved(page)).toContain('other-phone-1');
+  });
+
+  test('an unchanged sheet does not repaint the screen', async ({ page }) => {
+    await openApp(page);
+    await page.goto('/index.html');
+    await page.waitForFunction(() => _recurringLoaded === true);
+    expect(await page.evaluate(() => dataStamp)).toBe(1);
+  });
+
+  test('an entry added before the sheet answers survives the answer', async ({ page }) => {
+    await openApp(page);
+    let release; const held = new Promise((r) => { release = r; });
+    await page.route(READ, async (route) => {
+      if ((route.request().postData() || '').includes('"read"')) await held;
+      return answer(route);
+    });
+    await page.goto('/index.html');
+    await expect(page.locator('#hero-amount')).toBeVisible();
+    await page.evaluate((u) => {
+      const row = { Date: '2026-08-19', Amount: 12, Category: 'Other', Description: 'early bird', Source: 'web', Type: 'Expense', UID: 'early-1', User: u };
+      allRows.push(row); pendingWrites.set('early-1', { type: 'add', row }); applyLocalRender();
+    }, USER);
+    release();
+    await page.waitForFunction(() => _recurringLoaded === true);
+    expect(await page.evaluate(() => allRows.some((r) => r.UID === 'early-1'))).toBe(true);
+    expect(await saved(page)).not.toContain('early-1'); // server rows only
+  });
+
+  test('an older read that lands late is ignored', async ({ page }) => {
+    await openApp(page);
+    const res = await page.evaluate(async () => {
+      const real = readSheet; const waits = [];
+      readSheet = () => new Promise((r) => waits.push(r)); // eslint-disable-line no-global-assign
+      const older = fetchServerRows(), newer = fetchServerRows();
+      waits[1]([['2026-08-01', 5, 'Other', 'new', 'web', 'Expense', 'n', activeUser]]);
+      const b = await newer;
+      waits[0]([]);
+      const a = await older;
+      readSheet = real; // eslint-disable-line no-global-assign
+      return { a, b: b.length, kept: localStorage.getItem('alfred_ledger:' + activeUser).includes('"n"') };
+    });
+    expect(res).toEqual({ a: null, b: 1, kept: true });
+  });
+
+  test('a failed refresh keeps the figures and says they are old', async ({ page }) => {
+    await openApp(page);
+    await page.route(READ, (route) => route.abort());
+    await page.goto('/index.html');
+    await expect(page.locator('#toast')).toContainText('from your last visit');
+    await expect(page.locator('#hero-amount')).toBeVisible();
+    await expect(page.locator('.load-error')).toHaveCount(0);
+  });
+
+  test('a refused token wipes the saved ledger and hides the figures', async ({ page }) => {
+    await openApp(page);
+    expect(await saved(page)).toBeTruthy();
+    await page.route(READ, (route) => route.fulfill({ contentType: 'application/json', body: '{"error":"unauthorized"}' }));
+    await page.goto('/index.html');
+    await expect(page.locator('#empty-state')).toContainText('Link out of date');
+    await expect(page.locator('#today-hero')).toBeHidden();
+    expect(await saved(page)).toBeNull();
+  });
+
+  test('another user without a token never sees the saved ledger', async ({ page }) => {
+    await openApp(page);
+    await page.evaluate((u) => localStorage.setItem('alfred_ledger:99999', localStorage.getItem('alfred_ledger:' + u)), USER);
+    await page.goto('/index.html?user=99999');
+    await expect(page.locator('#empty-state')).toContainText('Link out of date');
+    await expect(page.locator('#today-hero')).toBeHidden();
+    // The end state above also follows from the empty read, so ask the gate itself.
+    expect(await page.evaluate(() => readSavedLedger())).toEqual([]);
+  });
+
+  test('nothing but the core script blocks first paint, and late charts still draw', async ({ page }) => {
+    const html = await (await page.request.get('/index.html')).text();
+    const head = html.slice(0, html.indexOf('</head>'));
+    expect(head.match(/<script[^>]*\ssrc="[^"]*"/g)).toEqual(['<script src="lib/alfred-core.js"']);
+    expect(head).not.toMatch(/<link[^>]*rel="stylesheet"/);
+
+    await openApp(page);
+    let release; const held = new Promise((r) => { release = r; });
+    await page.route('**/cdnjs.cloudflare.com/**', async (route) => { await held; return route.fallback(); });
+    await page.goto('/index.html');
+    await expect(page.locator('#hero-amount')).toBeVisible();
+    await page.evaluate(() => { switchView('trends'); applyViewMonth(2026, 5); applyViewMonth(2026, 7); });
+    await expect(page.locator('#category-breakdown .cat-row').first()).toBeVisible();
+    expect(await page.evaluate(() => window.Chart)).toBeUndefined();
+    release();
+    // One donut and one line: the two renders that were replaced draw nothing.
+    await expect.poll(() => page.evaluate(() => (window.__charts || []).map((c) => c.config.type).sort())).toEqual(['doughnut', 'line']);
   });
 });

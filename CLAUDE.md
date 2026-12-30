@@ -113,6 +113,11 @@ lives in `localStorage('alfred_token:<user>')`, and is **stripped from the addre
 `SHEET_ID` and `SECRET_KEY` are gone from `index.html`. ⚠️ **Needs a REDEPLOY plus three owner
 steps** (§4) — until then the new page cannot read anything.*
 
+*Shipped 2026-12-30: **launch paints the saved ledger first** (§3.16). The app showed the loader
+until Apps Script answered, which takes seconds. The last server rows now live in
+`localStorage('alfred_ledger:<user>')` and paint at once; the sheet refreshes behind them.
+Chart.js and the font CSS no longer block first paint. Front-end only — no redeploy.*
+
 ---
 
 ## 0. Overview & product model
@@ -577,7 +582,7 @@ test/run.sh                the same suite in four timezones
 
 test/browser/helpers/app.js   openApp() — mocks the sheet, stubs Chart.js, pins the clock
 test/browser/fixtures/        GViz mock (deliberate month gap) + Chart.js stub
-test/browser/smoke.spec.js    77 checks, 2 projects (390 light-reduced / 900 dark-motion)
+test/browser/smoke.spec.js    79 checks, 2 projects (390 light-reduced / 900 dark-motion)
 ```
 
 **`test/` (pure logic):**
@@ -805,6 +810,21 @@ back — that argument has been had and this table is the answer.
 - **Icons: THREE manifest entries, and the favicon is one of them** — `icon-64` is both the
   `rel="icon"` link and the manifest's 64px `any` entry, not a fourth file (§3.11). The tile
   ground is the paper `#FFFCF8`; ink is the literal `#12100E` (a PNG has no tokens).
+
+### 3.16 Launch — saved ledger first, sheet second
+
+`loadAndRender()` paints twice: from `readSavedLedger()` at once, then from the sheet.
+
+- **`fetchServerRows()` is the only writer of the saved copy**, so it holds **server rows only**. ⚠️ Never save `allRows` — an optimistic row whose write failed would return on the next launch.
+- ⚠️ **Read only with a token, and wiped on `unauthorized`.** A revoked link must not leave the ledger readable on the device. Keyed per user, like the token (§3.1).
+- ⚠️ **The sheet's answer is MERGED (`mergeServerRows()`), never assigned** — the screen is live while the read is in flight, so the user may already have added a row.
+- ⚠️ **`fetchServerRows()` returns `null` when a read that started later has already answered.** The launch read can overlap a reconcile; without the sequence check the older answer lands last and undoes the newer one. Callers must skip a `null`.
+- **No repaint when nothing changed** — the rows are compared first. The saved paint prints figures whole (`_printCounters`), so counting up means a figure really moved.
+- **A failed refresh over saved figures is a toast** (`…from your last visit`). The `cloud` card is only for a launch with nothing saved.
+- **`materializeRecurring()` still waits for the sheet's answer.** Run against the saved copy it could propose an occurrence another device has written.
+- **`lib/alfred-core.js` is the only external file that may block first paint** (asserted). The Google Fonts CSS is inlined as `@font-face` rules with the two latin files preloaded; refresh it from the css2 URL in the comment above it.
+- **Chart.js loads through `ensureCharts()`** at idle after launch, or on the first Trends render. Charts are drawn only through **`whenCharts(canvasId, draw)`**. ⚠️ Its `isConnected` check is what stops a late draw painting a month Trends has left. A failed download clears the memo and `renderedKey.trends`, so the next visit retries.
+- **Simulated phone (4× CPU, 4G, 2.5s sheet reply):** right figure on a repeat launch went 4.1s → 0.5s. The first launch on a device still waits for the sheet. What is left is the page download; `sw.js` still caches nothing (§3.11).
 
 ---
 
@@ -1310,7 +1330,9 @@ validation suite.
 - Letting the insight strip's novelty rotation drop a chart's line again — it orders, it does not filter (§3.7)
 - Reinstating the FAB long-press → camera accelerator, or any press-and-hold on the FAB, without a hardware verification plan (§3.3, §3.8)
 - Deleting `repaintNavCluster()` as dead code — a Chromium/Android workaround, unreproducible locally (§3.3)
-- `defer` on the Chart.js tag or the `lib/alfred-core.js` tag — both are called into at module scope by the inline script, which runs first
+- `defer` on the `lib/alfred-core.js` tag — the inline script calls into it at module scope
+- Putting Chart.js or a font stylesheet back in `<head>`, or calling `Chart` at module scope (§3.16)
+- Saving `allRows` to the device, or painting saved rows without a token (§3.16)
 - Parsing a row's date with `new Date(row.Date)` or `new Date(row.Date + 'T00:00:00')` (§1, §3.12)
 - Interpolating sheet text into `innerHTML` without `escapeHtml()` (§3.6)
 - Stroking any part of the marker mark, hand-editing its path data, or adding the ground shadow back to the loader or the capture receipt (§3.15)
@@ -1385,7 +1407,7 @@ phase name referenced in an `index.html` comment.
 - **A drawn mark cannot be transformed as freely as a solid one.** `scaleY(0.25)` on a filled rounded rect is a squash; on a drawn ~10-unit outline it closes the interior and reads as a blob. Any transform on generated line art has to be judged on rendered frames, not on the transform's numbers. **The fix is usually a different transform, not a gentler one** — the loader's bars translate, which distorts nothing at any amplitude and left the squash-floor tuning with nothing to tune.
 - **A shared scale factor over elements of different sizes is not a shared motion.** Scaling four bars of 110/150/190/230 by the same 0.5→1 moves the tall one twice as far as the short one, so the shape the mark exists to show — an ascending chart — flattens to four equal stubs halfway through every cycle and springs back. Every keyframe is correct; the silhouette *between* them is the defect. Equal-distance motion (a translate) is the shape-preserving choice.
 - **A stagger shorter than a cycle divided by the number of elements makes a lump, not a wave.** Four bars 120ms apart in a 1000ms loop all move in the first third and then nothing moves — read as a stutter even though the timing function is perfectly smooth. Spread phases evenly across the cycle.
-- **Reading `.cssRules` on a cross-origin stylesheet throws, and one bad sheet kills the whole `page.evaluate`.** The app links Google Fonts, so any probe that walks `document.styleSheets` must `try/catch` per sheet — otherwise it fails against perfectly correct CSS and looks like a real finding.
+- **Reading `.cssRules` on a cross-origin stylesheet throws, and one bad sheet kills the whole `page.evaluate`.** The app linked Google Fonts until 2026-12-30, so any probe that walks `document.styleSheets` must `try/catch` per sheet — otherwise it fails against perfectly correct CSS and looks like a real finding.
 
 **Design & interaction**
 
