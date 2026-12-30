@@ -107,6 +107,8 @@ async function openApp(page, opts = {}) {
   // it, so a spec that re-routes script.google.com afterwards only sees the
   // POSTs it causes itself.
   await page.waitForFunction(() => _recurringLoaded === true, { timeout: 8000 });
+  // Chart.js is fetched after first paint; wait, so a spec sees Trends draw at once.
+  await page.waitForFunction(() => !!window.Chart, { timeout: 8000 });
   if (view) await page.evaluate((v) => switchView(v), view);
   await page.waitForTimeout(150); // entrance animations / mount-then-spring settle
 }
