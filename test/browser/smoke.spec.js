@@ -1032,6 +1032,23 @@ test.describe('PWA install shell', () => {
     const maskable = m.icons.filter((i) => i.purpose.includes('maskable'));
     expect(maskable.map((i) => i.sizes).sort()).toEqual(['192x192', '512x512']);
   });
+
+  // An installed Chrome app paints Android's bottom system bar in the
+  // manifest's theme_color: one fixed value, both themes, and the page's own
+  // theme-color metas do not reach it. Sienna there was a sienna strip under
+  // every tab. Absent, the bar follows the phone's light/dark mode (§3.11).
+  test('the manifest sets no theme_color; the page sets one per theme', async ({ page }) => {
+    const m = await (await page.request.get('/manifest.json')).json();
+    expect(m).not.toHaveProperty('theme_color');
+    await openApp(page);
+    const got = await page.evaluate(() => {
+      const meta = [...document.querySelectorAll('meta[name="theme-color"]')]
+        .find((el) => matchMedia(el.media).matches);
+      const surface = getComputedStyle(document.documentElement).getPropertyValue('--surface');
+      return { meta: meta && meta.content, surface: surface.trim() };
+    });
+    expect(got.meta).toBe(got.surface);
+  });
 });
 
 // The cumulative line's colours are baked into the canvas at render time, while
@@ -1060,6 +1077,305 @@ test.describe('cumulative spend line', () => {
     await expect.poll(async () => (await lastLine(page)).grid).not.toBe(before.grid);
     const after = await lastLine(page);
     expect(after.grid).toBe(flipped === 'dark' ? '#2D2D2D' : '#E9ECEF');
+  });
+});
+
+// Today has no list, so nothing on it is worth scrolling to (§3.5). `skewed`
+// is the taller fixture: its pace sentence wraps to two lines on a phone.
+test.describe('Today is one page', () => {
+  const measure = (page) => page.evaluate(() => {
+    const cards = document.querySelectorAll('#today-view .card');
+    return {
+      overflow: document.scrollingElement.scrollHeight - innerHeight,
+      gapToFab: document.querySelector('.bottom-bar').getBoundingClientRect().top
+        - cards[cards.length - 1].getBoundingClientRect().bottom,
+    };
+  });
+
+  for (const [width, height] of [[360, 720], [390, 799], [390, 800], [412, 850]]) {
+    test(`no scroll at ${width}x${height}, and the + button covers nothing`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await openApp(page, { view: 'today', fixture: 'skewed' });
+      const got = await measure(page);
+      expect(got.overflow).toBe(0);
+      expect(got.gapToFab).toBeGreaterThanOrEqual(8);
+    });
+  }
+
+  test('a phone too short for the cards can still scroll to the last one', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 600 });
+    await openApp(page, { view: 'today', fixture: 'skewed' });
+    expect((await measure(page)).overflow).toBeGreaterThan(0);
+    await page.evaluate(() => scrollTo(0, document.scrollingElement.scrollHeight));
+    expect((await measure(page)).gapToFab).toBeGreaterThanOrEqual(8);
+  });
+
+  test('the other tabs keep the full reserve under their last row', async ({ page }) => {
+    await openApp(page, { view: 'today' });
+    const pad = () => page.evaluate(() => getComputedStyle(document.body).paddingBottom);
+    expect(await pad()).toBe('156px');
+    await page.click('#tab-trends');
+    expect(await pad()).toBe('172px');
+    await page.click('#tab-today');
+    expect(await pad()).toBe('156px');
+  });
+});
+
+// ── Bottom bar: haptics and the slide (§3.3) ────────────────────────────────
+// Real touches through CDP, not dispatchEvent: capture, touch-action and the
+// click that does or does not follow a slide are all the browser's own doing.
+// What a buzz feels like is a device question; this proves one was asked for.
+test.describe('bottom bar: haptics and slide', () => {
+  test.use({ hasTouch: true });
+
+  const launch = async (page, opts = { view: 'today' }) => {
+    await page.addInitScript(() => {
+      window.__buzz = [];
+      navigator.vibrate = (ms) => { window.__buzz.push(ms); return true; };
+    });
+    await openApp(page, opts);
+  };
+  const buzzes = (page) => page.evaluate(() => window.__buzz);
+  const view = (page) => page.evaluate(() => currentView);
+  const middle = async (page, sel) => {
+    const b = await page.locator(sel).boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const finger = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    let at;
+    return {
+      down: (x, y) => { at = { x, y }; return send('touchStart', [at]); },
+      move: async (x, y = at.y, steps = 12) => {
+        const from = at;
+        for (let i = 1; i <= steps; i++) {
+          at = { x: from.x + (x - from.x) * i / steps, y: from.y + (y - from.y) * i / steps };
+          await send('touchMove', [at]);
+        }
+        // Touch moves are delivered on the next frame, not when CDP answers.
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      },
+      up: () => send('touchEnd', []),
+      cancel: () => send('touchCancel', []),
+    };
+  };
+  const sliderOffBy = (page, tab) => page.evaluate((id) => {
+    const mid = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+    return Math.abs(mid(document.getElementById('nav-slider')) - mid(document.getElementById(id)));
+  }, `tab-${tab}`);
+  const settledOn = async (page, tab) => {
+    await expect.poll(() => view(page)).toBe(tab);
+    await expect(page.locator(`#tab-${tab}`)).toHaveClass(/active/);
+    await expect(page.locator(`#${tab}-view`)).toBeVisible();
+    await expect.poll(() => sliderOffBy(page, tab)).toBeLessThan(0.5);
+  };
+
+  test('launch is silent; each tab tap and the + buzz exactly once', async ({ page }) => {
+    await launch(page, {});
+    expect(await buzzes(page)).toEqual([]);
+    for (const [i, tab] of ['logs', 'trends', 'today'].entries()) {
+      await page.tap(`#tab-${tab}`);
+      await settledOn(page, tab);
+      expect(await buzzes(page)).toEqual(Array(i + 1).fill(15));
+    }
+    await page.tap('#global-action-fab');
+    await expect(page.locator('#capture-overlay')).toHaveClass(/open/);
+    expect(await buzzes(page)).toEqual([15, 15, 15, 25]);
+  });
+
+  test('a phone with no vibration, or one that refuses it, still works', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(() => { delete Navigator.prototype.vibrate; });
+    await openApp(page);
+    expect(await page.evaluate(() => 'vibrate' in navigator)).toBe(false);
+    await page.tap('#tab-logs');
+    await settledOn(page, 'logs');
+    await page.evaluate(() => { navigator.vibrate = () => { throw new Error('refused'); }; });
+    await page.tap('#tab-trends');
+    await settledOn(page, 'trends');
+    await page.tap('#global-action-fab');
+    await expect(page.locator('#capture-overlay')).toHaveClass(/open/);
+    expect(errors).toEqual([]);
+  });
+
+  test('a slide changes page live, one tick per tab, there and back', async ({ page }) => {
+    await launch(page);
+    const [today, logs, trends] = [await middle(page, '#tab-today'), await middle(page, '#tab-logs'), await middle(page, '#tab-trends')];
+    const f = await finger(page);
+    const width = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+
+    await f.down(today.x, today.y);
+    // Drifts 60px up on the way: a slide is horizontal travel, wherever it goes.
+    await f.move(logs.x, today.y - 60);
+    expect(await view(page)).toBe('logs');
+    await expect(page.locator('#logs-view')).toBeVisible();
+    expect(await buzzes(page)).toEqual([15]);
+    expect(await width()).toBeLessThanOrEqual(0);
+    await f.move(trends.x + 200);          // off the end: clamped, still Trends
+    expect(await buzzes(page)).toEqual([15, 15]);
+    expect(await sliderOffBy(page, 'trends')).toBeLessThan(0.5);
+    expect(await width()).toBeLessThanOrEqual(0);
+    await f.up();
+    await settledOn(page, 'trends');
+
+    await f.down(trends.x, trends.y);
+    await f.move(today.x);
+    await f.up();
+    await settledOn(page, 'today');
+    expect(await buzzes(page)).toEqual([15, 15, 15, 15]);
+  });
+
+  test('the slider is under the finger, and springs home on release', async ({ page }) => {
+    await launch(page);
+    const [today, logs] = [await middle(page, '#tab-today'), await middle(page, '#tab-logs')];
+    const f = await finger(page);
+    await f.down(today.x, today.y);
+    await f.move(today.x + 20);
+    await page.waitForTimeout(300);        // past the catch-up glide (250ms)
+    // One move, read in the same task: a transition here would trail.
+    await page.evaluate(() => {
+      document.querySelector('.floating-nav').addEventListener('pointermove', (e) => {
+        const r = document.getElementById('nav-slider').getBoundingClientRect();
+        window.__lag = Math.abs(r.left + r.width / 2 - e.clientX);
+      }, { once: true });
+    });
+    await f.move(today.x + 40, today.y, 1);
+    expect(await page.evaluate(() => window.__lag)).toBeLessThan(1);
+    expect(await view(page)).toBe('today'); // 40 of ~46px: not over the line yet
+    await f.up();
+    await settledOn(page, 'today');
+
+    // Dithering on the boundary must not flap: 4px either side is no change.
+    const line = (today.x + logs.x) / 2;
+    await f.down(today.x, today.y);
+    for (const dx of [-4, 4, -4, 4, -4, 4]) await f.move(line + dx, today.y, 2);
+    expect(await buzzes(page)).toEqual([]);
+    await f.up();
+    await settledOn(page, 'today');
+  });
+
+  test('a slide begun on another tab picks that tab up without a jump', async ({ page }) => {
+    await launch(page);
+    const trends = await middle(page, '#tab-trends');
+    const f = await finger(page);
+    await page.evaluate(() => {
+      window.__first = null;
+      document.querySelector('.floating-nav').addEventListener('pointermove', () => {
+        const el = document.getElementById('nav-slider');
+        if (window.__first === null && el.classList.contains('sliding')) window.__first = el.getBoundingClientRect().left;
+      });
+    });
+    const rest = await page.evaluate(() => document.getElementById('nav-slider').getBoundingClientRect().left);
+    await f.down(trends.x, trends.y);
+    await f.move(trends.x - 10);
+    expect(await view(page)).toBe('trends');
+    expect(await buzzes(page)).toEqual([15]);
+    // With motion on it leaves from where it stood; reduced motion goes straight there.
+    const jump = Math.abs(await page.evaluate(() => window.__first) - rest);
+    if (test.info().project.use.reducedMotion === 'reduce') expect(jump).toBeGreaterThan(150);
+    else expect(jump).toBeLessThan(5);
+    await f.up();
+    await settledOn(page, 'trends');
+  });
+
+  test('a wobble is a tap, and a slide never swallows the next one', async ({ page }) => {
+    await launch(page);
+    const [today, logs, trends] = [await middle(page, '#tab-today'), await middle(page, '#tab-logs'), await middle(page, '#tab-trends')];
+    const f = await finger(page);
+    await f.down(logs.x, logs.y);
+    await f.move(logs.x + 4, logs.y + 2, 2);
+    await f.up();
+    await settledOn(page, 'logs');
+    expect(await buzzes(page)).toEqual([15]);
+
+    // Past our slop, short of the browser's own: a slide AND a click follow.
+    await f.down(trends.x, trends.y);
+    await f.move(trends.x - 9, trends.y, 3);
+    await f.up();
+    await settledOn(page, 'trends');
+    expect(await buzzes(page)).toEqual([15, 15]);
+
+    // A long slide has no click, so its eat-flag is still up for the next tap.
+    // The tap comes at once: Chrome drops one that lands inside a fling (~200ms).
+    await f.down(trends.x, trends.y);
+    await f.move(logs.x);
+    await f.up();
+    await page.tap('#tab-today');
+    await settledOn(page, 'today');
+    expect(await buzzes(page)).toEqual([15, 15, 15, 15]);
+
+    // Nor the next key press, which has no pointerdown to clear it.
+    await f.down(today.x, today.y);
+    await f.move(logs.x);
+    await f.up();
+    await page.focus('#tab-trends');
+    await page.keyboard.press('Enter');
+    await settledOn(page, 'trends');
+  });
+
+  test('a slide that sets off upwards is still a slide, and the page stays put', async ({ page }) => {
+    await launch(page, { view: 'trends' }); // tall enough to scroll, if the bar let it
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeGreaterThan(120);
+    const [logs, trends] = [await middle(page, '#tab-logs'), await middle(page, '#tab-trends')];
+    const f = await finger(page);
+    await f.down(trends.x, trends.y);
+    await f.move(trends.x, trends.y - 60);
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    await f.move(logs.x);
+    expect(await view(page)).toBe('logs');
+    await f.up();
+    await settledOn(page, 'logs');
+    expect(await buzzes(page)).toEqual([15]);
+  });
+
+  test('a cancelled slide settles where it was', async ({ page }) => {
+    await launch(page);
+    const [today, logs] = [await middle(page, '#tab-today'), await middle(page, '#tab-logs')];
+    const f = await finger(page);
+    await f.down(today.x, today.y);
+    await f.move(logs.x - 20);
+    await f.cancel();
+    await settledOn(page, 'logs');
+    await expect(page.locator('#nav-slider')).not.toHaveClass(/sliding/);
+  });
+
+  test('a mouse click that wobbles is a click; a mouse slide eats its own', async ({ page }) => {
+    await launch(page);
+    const [today, logs, trends] = [await middle(page, '#tab-today'), await middle(page, '#tab-logs'), await middle(page, '#tab-trends')];
+    // A mouse reports the 4px that Chrome withholds from a touch.
+    await page.mouse.move(logs.x, logs.y);
+    await page.mouse.down();
+    await page.mouse.move(logs.x + 4, logs.y, { steps: 2 });
+    await expect(page.locator('#nav-slider')).not.toHaveClass(/sliding/);
+    await page.mouse.up();
+    await settledOn(page, 'logs');
+    await page.click('#tab-today');
+    await settledOn(page, 'today');
+    expect(await buzzes(page)).toEqual([15, 15]);
+
+    await page.mouse.move(today.x, today.y);
+    await page.mouse.down();
+    await page.mouse.move(trends.x, trends.y, { steps: 12 });
+    await page.mouse.up();
+    await settledOn(page, 'trends');
+    expect(await buzzes(page)).toEqual([15, 15, 15, 15]);
+
+    // The secondary button is not a finger.
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(today.x, today.y, { steps: 6 });
+    await page.mouse.up({ button: 'right' });
+    expect(await view(page)).toBe('trends');
+
+    // Pressed, then let go off the bar before a slide began: hovering back is not one.
+    await page.mouse.move(logs.x, logs.y + 25);
+    await page.mouse.down();
+    await page.mouse.move(logs.x, logs.y + 60);
+    await page.mouse.up();
+    await page.mouse.move(today.x, today.y, { steps: 6 });
+    await settledOn(page, 'trends');
+    expect(await buzzes(page)).toEqual([15, 15, 15, 15]);
   });
 });
 

@@ -267,6 +267,11 @@
        minimum. This is part of the nav cluster's derived geometry: see the
        .modal-overlay.align-bottom note, body padding-bottom and #toast. */
     height: 56px;
+    /* The bar owns every touch that lands on it (wireNavSlide). pan-y would
+       let the browser take the finger back when a slide drifts vertically. */
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
   
   /* ⚠️ The one frame that un-sticks a stale backdrop. Returning from a camera
@@ -309,7 +314,9 @@
   /* Slider width = one tab slot: pill inner width (100% is the padding box,
      so subtract the 2×4px padding) minus the two 4px gaps, over three tabs.
      Slot n sits at translateX(n·100% + n·4px) — its own width per step plus
-     one gap. Keep this in sync if pill width/padding/gap change. */
+     one gap. Keep this in sync if pill width/padding/gap change (the JS half
+     is setNavSlider). `translate` only ever carries the catch-up at the start
+     of a slide; it adds to the transform, so neither one lags the other. */
   .nav-slider {
     position: absolute;
     top: 4px;
@@ -318,10 +325,13 @@
     width: calc((100% - 16px) / 3);
     background: var(--primary);
     border-radius: var(--shape-full);
-    transition: transform var(--motion-wobble-nav);
+    transition: transform var(--motion-wobble-nav), translate var(--motion-standard);
     z-index: 1;
     pointer-events: none;
   }
+  /* Under the finger: no transform transition, or every move is smoothed and
+     the slider trails. Dropping the class on release is what springs it home. */
+  .nav-slider.sliding { transition: translate var(--motion-standard); }
 
   /* Detached FAB — its own 56px sienna circle above the pill, not part of
      the tab row. Sienna (not --primary ink) so the one action button is the
@@ -633,6 +643,18 @@
   body.has-masthead .container { padding-top: 12px; }
   .view-section { display: none; }
   .view-section.active { display: block; }
+
+  /* TODAY IS ONE PAGE (CLAUDE.md §3.5). The 172px reserve on body is for lists
+     that scroll out from under the nav cluster; Today has no list, so there it
+     was only empty scroll. 156 = the FAB's top edge (24 + 56 + 12 + 56 = 148)
+     plus 8 of air. Re-derive with the rest of the cluster if that moves.
+     svh, not vh: in a browser tab 100vh is the height with the URL bar HIDDEN,
+     which scrolls by the bar's height however short the content is.
+     ⚠️ Never `overflow: hidden`. A phone too short for the cards (or one with
+     large system text) must still be able to reach the last one. */
+  body.on-today { min-height: 100svh; padding-bottom: calc(156px + env(safe-area-inset-bottom, 0px)); }
+  body.on-today .container { padding-bottom: 0; }
+  body.on-today #today-pace .card { margin-bottom: 0; }
   /* When there is no ledger to show (no personal link, or a link with no rows
      yet) the empty-state block stands in for the whole view. */
   .container.is-empty .view-section { display: none !important; }
@@ -1182,6 +1204,23 @@
   .income-bar-status.under {
     background: transparent; color: var(--on-surface-variant);
     border-top: 1px solid var(--outline-variant);
+  }
+
+  /* Today on a shorter phone: the same cards with less air, so they still fit
+     on one page. Only spacing changes; no type size and no figure does. The
+     masthead is left alone, because its height is shared by all three tabs. */
+  @media (max-height: 799px) {
+    body.on-today .hero-card { padding-top: 1rem; padding-bottom: 0.85rem; margin-bottom: 10px; }
+    body.on-today #today-tiles { gap: 10px; margin-bottom: 10px; }
+    body.on-today .tile-block { min-height: 0; padding-top: 0.7rem; padding-bottom: 0.7rem; gap: 4px; }
+    body.on-today .detail-panel { padding-top: 0.65rem; padding-bottom: 0.65rem; }
+    body.on-today #today-pace .card { padding-top: 0.85rem; padding-bottom: 0.85rem; }
+    body.on-today .income-bar-wrap { padding-top: 32px; }
+    body.on-today .income-bar-marker { top: 26px; }
+    body.on-today .income-bar-row { margin-bottom: 12px; }
+    body.on-today .income-bar-row:last-of-type { margin-bottom: 0; }
+    /* The bottom margin undoes the card's own bottom padding, as above. */
+    body.on-today .income-bar-status { margin-top: 14px; margin-bottom: -0.85rem; padding-top: 0.6rem; padding-bottom: 0.6rem; }
   }
 
   .custom-pill-legend { display: flex; gap: 12px; justify-content: center; margin-top: 10px; width: 100%; }
@@ -1941,16 +1980,16 @@
 </div>
 
 <div class="bottom-bar">
-  <button class="fab" onclick="openCaptureModal()" aria-label="Log a transaction" id="global-action-fab">
+  <button class="fab" onclick="haptic(25); openCaptureModal()" aria-label="Log a transaction" id="global-action-fab">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
       <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
     </svg>
   </button>
   <div class="floating-nav">
     <div id="nav-slider" class="nav-slider"></div>
-    <button class="nav-btn active" id="tab-today" onclick="switchView('today')">Today</button>
-    <button class="nav-btn" id="tab-logs" onclick="switchView('logs')">Logs</button>
-    <button class="nav-btn" id="tab-trends" onclick="switchView('trends')">Trends</button>
+    <button class="nav-btn active" id="tab-today" onclick="tapTab('today')">Today</button>
+    <button class="nav-btn" id="tab-logs" onclick="tapTab('logs')">Logs</button>
+    <button class="nav-btn" id="tab-trends" onclick="tapTab('trends')">Trends</button>
   </div>
 </div>
 
@@ -4331,6 +4370,7 @@ async function loadAndRender() {
 
 async function init() {
   wirePillGestures();
+  wireNavSlide();
   const loaded = loadAndRender();
   // Fetched ahead of the first visit to Trends, once the launch paint is done.
   const warm = () => ensureCharts().catch(() => {});
@@ -4590,12 +4630,120 @@ function showToast(msg) {
 // starts at its top, as it always did.
 const scrollMemory = { today: 0, logs: 0, trends: 0 };
 
+// A short buzz. Some browsers have none, and Chrome refuses it until the first
+// touch after launch has ended (so a slide made before any tap is silent);
+// neither may break the action it rides on. Touch feedback, not motion, so
+// reduced motion leaves it on.
+function haptic(ms = 15) {
+  try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* no buzz */ }
+}
+
+// The user's way onto a tab: tap, key or slide. ⚠️ The buzz lives here, never
+// in switchView(), which launch and retry also call.
+function tapTab(view) {
+  haptic();
+  switchView(view);
+}
+
+// Slot n = n × (own width + 4px gap); see the .nav-slider CSS note. n may be
+// fractional: a slide parks the slider between two slots.
+function setNavSlider(n) {
+  document.getElementById('nav-slider').style.transform = `translateX(calc(${n * 100}% + ${n * 4}px))`;
+}
+
+// Slide a finger along the bar to change page. Once a slide starts the slider
+// is centred on the finger, so the slot under the finger, the slot under the
+// slider and the page can never disagree, whichever tab the slide began on.
+let _navSliding = false;
+const NAV_HYSTERESIS = 0.08;   // of a slot (~7px) past the boundary, or it flaps
+
+function wireNavSlide() {
+  const nav = document.querySelector('.floating-nav');
+  const slider = document.getElementById('nav-slider');
+  const tabs = VIEW_ORDER.map(v => document.getElementById(`tab-${v}`));
+  const last = tabs.length - 1;
+  const midX = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+  let pid = null, x0 = 0, first = 0, step = 1, slot = 0, eatClick = false;
+
+  // Finger x in slot units, read off the tabs themselves. Clamped to the bar.
+  const slotAt = x => Math.max(0, Math.min(last, (x - first) / step));
+
+  const start = e => {
+    first = midX(tabs[0]);
+    step = (midX(tabs[last]) - first) / last;
+    slot = Math.round(slotAt(x0));        // the tab that was pressed
+    _navSliding = eatClick = true;
+    // ⚠️ Captured here, not on pointerdown: a captured pointer clicks the bar
+    // instead of the tab, so an early capture kills plain mouse clicks.
+    nav.setPointerCapture(e.pointerId);
+    // The slider glides to the finger from wherever it is, even mid-spring.
+    const from = midX(slider);
+    slider.classList.add('sliding');
+    slider.style.transition = 'none';
+    setNavSlider(slotAt(e.clientX));
+    slider.style.translate = `${from - midX(slider)}px`;
+    void slider.offsetWidth;              // flush, or there is nothing to glide from
+    slider.style.transition = slider.style.translate = '';
+  };
+
+  const end = () => {
+    pid = null;
+    if (!_navSliding) return;
+    _navSliding = false;
+    slider.classList.remove('sliding');
+    setNavSlider(VIEW_ORDER.indexOf(currentView));
+  };
+
+  nav.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    eatClick = false;                     // the last slide may have had no click
+    pid = e.pointerId; x0 = e.clientX;
+  });
+
+  nav.addEventListener('pointermove', e => {
+    if (e.pointerId !== pid) return;
+    // A mouse released off the bar before the capture never sent its pointerup.
+    if (!(e.buttons & 1)) return end();
+    // Horizontal travel only; vertical drift neither starts nor ends a slide.
+    if (!_navSliding) {
+      if (Math.abs(e.clientX - x0) <= DRAG_SLOP) return;
+      start(e);
+    }
+    const at = slotAt(e.clientX);
+    if (Math.abs(at - slot) > 0.5 + NAV_HYSTERESIS) slot = Math.round(at);
+    if (VIEW_ORDER[slot] !== currentView) tapTab(VIEW_ORDER[slot]);
+    setNavSlider(at);
+  });
+
+  const release = e => { if (e.pointerId === pid) end(); };
+  nav.addEventListener('pointerup', release);
+  nav.addEventListener('pointercancel', release);
+  // ⚠️ Taking the capture makes the pressed tab LOSE its own touch capture, and
+  // that event bubbles here. Only the bar's own loss ends a slide.
+  nav.addEventListener('lostpointercapture', e => { if (e.target === nav) release(e); });
+
+  // ⚠️ Without this Chrome reads a brisk release as a fling, and swallows any
+  // tap in the next ~200ms as "stop the fling" — no click is ever sent.
+  nav.addEventListener('touchmove', e => { if (_navSliding && e.cancelable) e.preventDefault(); }, { passive: false });
+
+  // ⚠️ The click after a slide is EATEN, never out-raced (see wirePillGestures),
+  // and in the capture phase, before the tab's inline onclick. detail is 0 for a
+  // keyboard click, which no slide can cause.
+  nav.addEventListener('click', e => {
+    if (!eatClick || !e.detail) return;
+    eatClick = false;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+}
+
 function switchView(view) {
   if (view !== currentView) scrollMemory[currentView] = window.scrollY;
   const fromIdx = VIEW_ORDER.indexOf(currentView);
   const toIdx = VIEW_ORDER.indexOf(view);
   const isTabChange = view !== currentView;
   currentView = view;
+  // Drops the list-scroll reserve: Today fits on one page (see body.on-today).
+  document.body.classList.toggle('on-today', view === 'today');
   document.querySelectorAll('.nav-btn').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.view-section').forEach(s => s.classList.remove('active'));
   document.getElementById(`tab-${view}`).classList.add('active');
@@ -4609,8 +4757,8 @@ function switchView(view) {
   if (isTabChange) {
     section.classList.add(toIdx > fromIdx ? 'axis-in-left' : 'axis-in-right');
   }
-  // Slider slot n = n × (own width + 4px gap); see the .nav-slider CSS note.
-  document.getElementById('nav-slider').style.transform = `translateX(calc(${toIdx * 100}% + ${toIdx * 4}px))`;
+  // During a slide the finger owns the slider, not the tab.
+  if (!_navSliding) setNavSlider(toIdx);
   // The masthead lives outside the view panes, so it must follow every tab
   // change — including the ones calculateAndRender()'s key-skip elides.
   renderMasthead();
